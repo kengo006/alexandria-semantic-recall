@@ -48,6 +48,7 @@ _BOUNDARY = re.compile(r"[.!?。！？；;\n]")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_CACHE = os.path.join(HERE, "model_cache")   # same pin as build_index.py
+DEFAULT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"  # build_index.py's default; kept here only
 TARGET_TOKENS = 120      # < the tokenizer's truncation.max_length=128, margin for [CLS]/[SEP]
 OVERLAP_TOKENS = 24      # ≈ the v0.1 overlap ratio (100/500)
 MIN_TOKENS = 30          # the floor must be tokens too (see module docstring)
@@ -58,7 +59,8 @@ def _warn_char_fallback(reason: str, remedy: str) -> None:
     silent. This module documents that character windows overflow the model's 128-token
     truncation on CJK text — over half of every CJK chunk never reaches the index. A
     cross-lingual recall tool sliding into exactly that, quietly, is worse than stopping.
-    Printed once (lru_cache on _tokenizer means this path runs at most once per process).
+    Printed once per model (lru_cache on _tokenizer means this path runs at most once per
+    model per process).
     The remedy depends on the reason; one fixed hint sent people to install a package
     they already had.
     """
@@ -68,33 +70,68 @@ def _warn_char_fallback(reason: str, remedy: str) -> None:
           file=sys.stderr, flush=True)
 
 
-@functools.lru_cache(maxsize=1)
-def _tokenizer():
-    """Load the SAME tokenizer the embedding model uses (not an estimate,
-    not a second rule set). Looks for the tokenizer.json that fastembed
-    downloaded into MODEL_CACHE; returns None if unavailable (callers fall
-    back to character chunking so the tool never hard-stops)."""
+def _model_folder(model: str) -> str | None:
+    """The folder under MODEL_CACHE that holds `model`'s files: the Hugging Face cache layout
+    (models--{org}--{name}) of the repository fastembed downloads the model from. None when
+    fastembed does not list the model or fetches it from somewhere other than the Hub."""
+    from fastembed import TextEmbedding
+    from huggingface_hub.file_download import repo_folder_name
+    for d in TextEmbedding.list_supported_models():   # custom models registered with add_custom_model too
+        if d["model"].lower() == model.lower():
+            hf = (d.get("sources") or {}).get("hf")
+            return repo_folder_name(repo_id=hf, repo_type="model") if hf else None
+    return None
+
+
+@functools.lru_cache(maxsize=4)
+def _tokenizer(model: str):
+    """Load the SAME tokenizer the embedding model `model` uses (not an estimate,
+    not a second rule set): the tokenizer.json in that model's own folder under
+    MODEL_CACHE. Returns None if unavailable (callers fall back to character
+    chunking so the tool never hard-stops).
+
+    Before v0.6.0 this took the first tokenizer.json anywhere under MODEL_CACHE. One
+    semantic_search_deep call puts the reranker's folder there too, and it sorts
+    first (models--onnx-community--… before models--qdrant--…), so from then on
+    builds and updates chunked with the reranker's tokenizer. On a 40-file sample
+    of the upstream corpus, 38 files were cut at different places (same number of
+    chunks; no chunk over 128 tokens either way). The folder is matched
+    case-insensitively because the Hub cache has held both "Qdrant" and "qdrant"
+    spellings of the same repo.
+    """
     try:
         from tokenizers import Tokenizer
     except ImportError:
         _warn_char_fallback("the `tokenizers` package is not installed",
                             "Install `tokenizers` to restore token chunking.")
         return None
-    for root, _dirs, files in os.walk(MODEL_CACHE):
-        if "tokenizer.json" in files:
-            tok = Tokenizer.from_file(os.path.join(root, "tokenizer.json"))
-            # Chunking must see offsets for ALL tokens, so disable the built-in
-            # 128 truncation here. The embedding stage keeps its own truncating
-            # tokenizer — our chunks are already <128 tokens, so nothing is cut.
-            try:
-                tok.no_truncation()
-            except Exception:
-                pass
-            return tok
-    _warn_char_fallback("no tokenizer.json found under %s" % MODEL_CACHE,
-                        "The file arrives with the embedding model: load the model"
-                        " before chunking (build_index.py does), then rebuild.")
-    return None
+    folder = _model_folder(model)
+    if folder is None:
+        _warn_char_fallback("fastembed lists no Hugging Face source for %r" % model,
+                            "Chunking needs the embedding model's own tokenizer; use a model"
+                            " fastembed downloads from the Hub.")
+        return None
+    found = []
+    if os.path.isdir(MODEL_CACHE):
+        for entry in sorted(os.listdir(MODEL_CACHE)):
+            if entry.lower() == folder.lower():
+                for root, _dirs, files in os.walk(os.path.join(MODEL_CACHE, entry)):
+                    if "tokenizer.json" in files:
+                        found.append(os.path.join(root, "tokenizer.json"))
+    if not found:
+        _warn_char_fallback("no tokenizer.json for %s under %s" % (model, os.path.join(MODEL_CACHE, folder)),
+                            "The file arrives with the embedding model: load the model"
+                            " before chunking (build_index.py does), then rebuild.")
+        return None
+    tok = Tokenizer.from_file(sorted(found)[0])   # several only if several revisions are cached
+    # Chunking must see offsets for ALL tokens, so disable the built-in
+    # 128 truncation here. The embedding stage keeps its own truncating
+    # tokenizer — our chunks are already <128 tokens, so nothing is cut.
+    try:
+        tok.no_truncation()
+    except Exception:
+        pass
+    return tok
 
 
 def is_workfile(path: str) -> bool:
@@ -158,27 +195,28 @@ def _page_at(marks: list[tuple[int, int]], offset: int) -> int:
 
 
 def chunk_text(text: str, file_rel: str, target: int = 500,
-               overlap: int = 100, min_chars: int = 200, slack: int = 160) -> list[Chunk]:
+               overlap: int = 100, min_chars: int = 200, slack: int = 160,
+               *, model: str = DEFAULT_MODEL) -> list[Chunk]:
     """Chunk `text`; window tails snap to the nearest sentence boundary.
     Page numbers are back-computed from original-text offsets.
 
     **Default path = token chunking** (TARGET_TOKENS; valid across languages —
-    see the module docstring). The `target`/`overlap`/`min_chars` character
+    see the module docstring), with the tokenizer of `model`, the embedding model
+    the chunks are for. The `target`/`overlap`/`min_chars` character
     parameters only apply on the fallback path when no tokenizer is available
     (kept for API compatibility, and so the tool degrades instead of stopping).
     """
-    tok = _tokenizer()
+    tok = _tokenizer(model)
     if tok is None:
         return _chunk_by_chars(text, file_rel, target, overlap, min_chars, slack)
-    return _chunk_by_tokens(text, file_rel, slack)
+    return _chunk_by_tokens(text, file_rel, slack, tok)
 
 
-def _chunk_by_tokens(text: str, file_rel: str, slack: int) -> list[Chunk]:
+def _chunk_by_tokens(text: str, file_rel: str, slack: int, tok) -> list[Chunk]:
     """Token chunking: take offsets from the embedding model's own tokenizer,
     ≤TARGET_TOKENS per chunk, window tail still snaps to a sentence boundary
     (within `slack` chars) without exceeding the token budget. Page numbers are
     still back-computed from original-text character offsets (mechanism unchanged)."""
-    tok = _tokenizer()
     marks = _page_marks(text)
     enc = tok.encode(text)
     offs = [o for o in enc.offsets if o[1] > o[0]]     # drop special tokens' (0,0)

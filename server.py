@@ -12,14 +12,27 @@ search agent inherits the `semantic_search` tool. See README "Wiring it into age
 """
 from __future__ import annotations
 
-import os, sys
+import os, sys, tomllib
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from search_core import search, info, deep_search, degraded_status  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from search_core import search, info, deep_search, degraded_status, NoIndex, NeedsLance  # noqa: E402
 
-from mcp.server.fastmcp import FastMCP
+# mcp 2.x renamed FastMCP to MCPServer (mcp.server.fastmcp no longer imports). It also stopped reporting the SDK's
+# own version as the server's, so the version is passed in, read from the one place it is kept.
+from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
-mcp = FastMCP("semantic-search")
+# mcp 2.x also keeps an exception's text on the server: the caller sees only "Error executing tool
+# <name>", unless the tool raises ToolError (1.x passed every message on). These two are raised on
+# purpose and say what to run next, so they become ToolError; anything else stays a crash, whose
+# text is logged on the server and not sent.
+SAYS_WHAT_TO_DO = (NoIndex, NeedsLance)
+
+with open(os.path.join(HERE, "pyproject.toml"), "rb") as _fh:
+    VERSION = tomllib.load(_fh)["project"]["version"]
+
+mcp = MCPServer("semantic-search", version=VERSION)
 
 
 @mcp.tool()
@@ -33,7 +46,10 @@ def semantic_search(query: str, k: int = 8) -> list[dict]:
     ⚠ Recall layer only: verbatim quotes, page numbers, and emphasis must be
     verified against the source PDF. Never cite these fragments directly.
     """
-    return search(query, k=k)
+    try:
+        return search(query, k=k)
+    except SAYS_WHAT_TO_DO as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.tool()
@@ -59,7 +75,10 @@ def semantic_search_deep(query: str, k: int = 8) -> list[dict]:
     invoke this rather than after. Requires the LanceDB backend. Point
     SEMANTIC_RECALL_RERANKER at a smaller cross-encoder if that is too much.
     """
-    return deep_search(query, top_k=k)
+    try:
+        return deep_search(query, top_k=k)
+    except SAYS_WHAT_TO_DO as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.tool()
@@ -74,7 +93,10 @@ def semantic_search_info() -> dict:
     be read - which is not the same as "no degraded files", and must not be rounded
     down to zero.
     """
-    out = info()
+    try:
+        out = info()
+    except SAYS_WHAT_TO_DO as exc:
+        raise ToolError(str(exc)) from exc
     out["degraded"] = degraded_status()
     return out
 

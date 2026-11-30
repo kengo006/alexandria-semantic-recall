@@ -3,6 +3,42 @@
 This repository is a reference implementation extracted from a live production
 instance; releases are curated snapshots.
 
+## v0.6.0 — 2026-11-29 · Runs on mcp 2.x and ships its lock file
+
+v0.5.1 capped `mcp` below 2 until the server was ported. This release ports it, ships a
+lock file, and moves fastembed from 0.8.0 to 0.9.1.
+
+- **`server.py` runs on mcp 2.x** (`mcp>=2.3,<3`). `FastMCP` is now `MCPServer`. The
+  server reports this project's version, read from `pyproject.toml`, instead of the SDK's.
+- **Errors still say what to do.** mcp 2.x sends a tool's error text to the client only
+  when the tool raises `ToolError`; any other exception reaches the client as "Error
+  executing tool <name>". Ported as is, `semantic_search_info` would have lost the v0.5.2
+  message that names `build_index.py`. The three tools now pass on the two errors raised
+  on purpose: no index yet (`NoIndex`), and `semantic_search_deep` on the numpy backend
+  (`NeedsLance`, still a `RuntimeError`, whose message now names `migrate_to_lance.py`).
+  Other exceptions stay on the server. `_test_degraded.py` checks both through the
+  server's tool manager; with the plain port, those two cases fail.
+- **`uv.lock` ships.** v0.5.1 traced its install failure to the missing lock file. The
+  first lock resolved had pillow 12.3.0 (62 OSV entries) and versions of anyio, certifi,
+  cryptography, filelock, pyjwt and urllib3 with OSV entries; each was moved to a release
+  with none (pillow to 13.0.0). Every locked version had been out for at least two weeks;
+  none of the 64 had an OSV entry on 2026-11-29.
+- **fastembed 0.9.1.** The same 248 chunks embedded with 0.8.0 and 0.9.1: lowest cosine
+  0.9999998 (mismatched pairs: median 0.674). An index built with 0.8.0 does not need
+  rebuilding.
+- **Chunking uses the embedding model's own tokenizer.** It used to take the first
+  `tokenizer.json` anywhere in `model_cache/`. After one `semantic_search_deep` call the
+  reranker's folder is there too and sorts first, so later builds and updates chunked with
+  the reranker's tokenizer. With both in a test cache, the old code loaded the reranker's
+  and the new code loads the embedding model's. On a 40-file sample of the upstream
+  corpus, 38 files were cut at different places (same number of chunks; none over 128
+  tokens either way). `chunk_text` takes the model name (`model=`, defaulting to the
+  default model), and `build_index.py` and `incremental_update.py` pass the one they embed
+  with. If you used deep recall before your last build, a full rebuild re-cuts those
+  chunks; the old ones still work.
+- README: query in the language of the sources when you can (an upstream measurement with
+  the default model); the lock file; the fastembed pin.
+
 ## v0.5.2 — 2026-11-04 · Says what to do before the first build
 
 A second clean-environment install, on v0.5.1, followed the README word for word and

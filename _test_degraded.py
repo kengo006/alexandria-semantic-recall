@@ -1,5 +1,6 @@
 """Known-answer test for degraded_status(): every category by name, "unknown" never 0.
-Plus the one thing semantic_search_info returns before any index exists: an error that says what to run.
+Plus the one thing semantic_search_info returns before any index exists: an error that says what to run,
+and that the MCP server passes that text (and deep_search's "needs LanceDB") on to the client.
 Temp files only, monkeypatched DEGRADED_REGISTRY; never touches a real registry.
 Run:  uv run --project . python _test_degraded.py
 
@@ -123,8 +124,30 @@ try:
     r = "no error"
 except Exception as e:      # by name, so an older search_core without NoIndex fails this case instead of crashing
     r = "%s: %s" % (type(e).__name__, e)
-sc.INDEX_DIR, sc.LANCE_DIR = _saved
 case("no index yet -> NoIndex naming build_index.py", r, lambda r: r.startswith("NoIndex: ") and "build_index.py" in r)
+
+# The same text has to reach an MCP client. mcp 2.x sends a tool's error text only when the tool
+# raises ToolError, so server.py converts NoIndex and NeedsLance; checked through the server's own
+# tool manager, the path a client's call takes.
+import asyncio  # noqa: E402
+
+
+def tool_error(name, args):
+    try:
+        import server
+        asyncio.run(server.mcp.call_tool(name, args))
+        return "no error"
+    except Exception as e:
+        return "%s: %s" % (type(e).__name__, e)
+
+
+r = tool_error("semantic_search_info", {})
+case("MCP: no index -> error text names build_index.py", r,
+     lambda r: r.startswith("ToolError: ") and "build_index.py" in r)
+r = tool_error("semantic_search_deep", {"query": "x"})
+case("MCP: deep on numpy -> error text says LanceDB", r,
+     lambda r: r.startswith("ToolError: ") and "LanceDB" in r)
+sc.INDEX_DIR, sc.LANCE_DIR = _saved
 
 bad_n = checks.count(False)
 print("%d of %d as expected. Range: these shapes only." % (len(checks) - bad_n, len(checks)))

@@ -20,20 +20,19 @@ from datetime import datetime
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from index_lib import chunk_text, is_workfile  # noqa: E402
+from index_lib import chunk_text, is_workfile, DEFAULT_MODEL  # noqa: E402
 
 try:
     sys.stdout.reconfigure(encoding="utf-8")  # Windows narrow-codepage console guard
 except Exception:
     pass
 
-DEFAULT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 # Model cache pinned inside the project (the default %TEMP%\fastembed_cache gets
 # wiped by disk cleanup -> instability).
 MODEL_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_cache")
 
 
-def load_corpus(root: str):
+def load_corpus(root: str, model: str = DEFAULT_MODEL):
     # is_workfile lives in index_lib so that every tool walking a corpus applies the
     # same rule. This step used to be the one that did not, so the numpy index held
     # working-file chunks the LanceDB table had dropped.
@@ -47,7 +46,7 @@ def load_corpus(root: str):
             print(f"  skipped (read failed) {p}: {e}")
             continue
         rel = os.path.relpath(p, root)
-        all_chunks.extend(chunk_text(text, rel))
+        all_chunks.extend(chunk_text(text, rel, model=model))  # that model's own tokenizer
     return files, all_chunks
 
 
@@ -71,7 +70,7 @@ def main():
     model = TextEmbedding(model_name=args.model, cache_dir=MODEL_CACHE)
 
     print(f"[2/4] scanning corpus: {root}")
-    files, chunks = load_corpus(root)
+    files, chunks = load_corpus(root, args.model)
     print(f"       {len(files)} files -> {len(chunks)} chunks")
     if not chunks:
         print("       nothing to index, aborting.")

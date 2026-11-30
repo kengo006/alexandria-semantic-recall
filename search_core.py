@@ -54,6 +54,11 @@ class NoIndex(FileNotFoundError):
     """No index at the configured paths: nothing has been built yet, or the paths point elsewhere."""
 
 
+class NeedsLance(RuntimeError):
+    """deep_search was called on the numpy backend. A RuntimeError, as before, so existing handlers
+    still catch it; named so that server.py can pass its text on to the caller."""
+
+
 def info() -> dict:
     """Index metadata (model/count/...), backend-independent (reads the active backend's meta.json).
     Deliberately uncached: incremental updates to meta become visible in the same
@@ -341,7 +346,8 @@ def deep_search(query: str, top_n: int = 30, top_k: int = 8, radius: int = 1) ->
     the two views stay separable.
     """
     if not _use_lance():
-        raise RuntimeError("deep_search requires the LanceDB backend")
+        raise NeedsLance("deep_search requires the LanceDB backend: run migrate_to_lance.py "
+                         "after building the index (see README)")
     tbl = _lance_table()
     q = _embed_query(query)
     rows = (tbl.search(q).metric("cosine").nprobes(100).refine_factor(20)

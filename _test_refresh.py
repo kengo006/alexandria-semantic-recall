@@ -23,7 +23,7 @@ def make(topic):
 
 
 def emb_rows(model, topic, f, base):
-    cks = chunk_text(make(topic), f)
+    cks = chunk_text(make(topic), f, model=MODEL)
     vs = [np.asarray(v, dtype=np.float32) for v in model.embed([c.text for c in cks], batch_size=16)]
     e = np.vstack(vs)
     e /= (np.linalg.norm(e, axis=1, keepdims=True) + 1e-9)

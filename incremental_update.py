@@ -128,7 +128,7 @@ def embed_files(root: str, rels: list, model):
     chunks = []
     for rel in rels:
         text = open(os.path.join(root, rel), encoding="utf-8", errors="replace").read()
-        chunks.extend(chunk_text(text, rel))
+        chunks.extend(chunk_text(text, rel, model=model.model_name))  # the embedding model's own tokenizer
     if not chunks:
         return []
     vecs = [np.asarray(v, dtype=np.float32) for v in model.embed([c.text for c in chunks], batch_size=EMBED_BATCH)]
